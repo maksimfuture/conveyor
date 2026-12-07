@@ -12,6 +12,7 @@
     },
     "autoTest":        { "link": "repos/autotests",       "mainBranch": "main",
                          "linkPipelineAutoTest": "https://jenkins.example.com/job/MAM/job/autotest-web/",
+                         "tagsSeparator": ",",
                          "tms": { "linkTMS": "https://jira.example.com/secure/Tests.jspa#/v2/testCases?projectId=10000",
                                   "mcpTMS": "jira" } }
   },

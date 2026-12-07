@@ -110,8 +110,28 @@ export const UNIT_KEYS = ['link', 'mainBranch', 'description'];
 // Только у businessAnalysis: разрешает /conveyor:intent править репозиторий
 // бизнес-анализа. false сохраняет read-only поведение.
 export const BUSINESS_ANALYSIS_KEYS = ['update'];
-// Только у autoTest: джоба автотестов в CI и настройки TMS.
-export const AUTOTEST_KEYS = ['linkPipelineAutoTest', 'tms'];
+// Только у autoTest: джоба автотестов в CI, разделитель тегов в её параметре
+// TAGS и настройки TMS.
+export const AUTOTEST_KEYS = ['linkPipelineAutoTest', 'tagsSeparator', 'tms'];
+// repos.autoTest.tagsSeparator — как джоба ждёт несколько тегов в ОДНОЙ
+// строке параметра TAGS (`a,b`, `a b`, `a|b`). Строку собирает
+// core/scripts/ci-tags.mjs, а не модель: список тегов, переданный в Jenkins
+// массивом, терялся, и сборка шла без тегов. Пусто или нет ключа — `,`.
+export const DEFAULT_TAGS_SEPARATOR = ',';
+
+// Разделитель НЕ тримится: пробел — законное значение. Пустая строка —
+// «по умолчанию»; не строка или длиннее 3 символов — ошибка формы.
+function readTagsSeparator(id, value, errors) {
+  if (value === undefined || value === null || value === '') return DEFAULT_TAGS_SEPARATOR;
+  if (typeof value !== 'string' || value.length > 3) {
+    errors.push(
+      `repos.${id}.tagsSeparator должен быть строкой из 1–3 символов (например "," или " "), ` +
+        `получено: ${JSON.stringify(value)} — берётся "${DEFAULT_TAGS_SEPARATOR}"`,
+    );
+    return DEFAULT_TAGS_SEPARATOR;
+  }
+  return value;
+}
 // repos.autoTest.tms — настройки /conveyor:update-tms:
 //   linkTMS — страница Test Cases проекта в Jira (из неё projectId);
 //   mcpTMS  — ИМЯ MCP-сервера Jira/Zephyr, как он подключён в клиенте.
@@ -159,6 +179,9 @@ export function readUnits(repos) {
       // применяется и применяться не должна — ради этого он и заведён
       // отдельным ключом, а не спрятан в link.
       pipelineUrl: ((e.linkPipelineAutoTest || '') + '').trim(),
+      // Разделитель тегов в TAGS джобы — только у autoTest; у остальных
+      // юнитов значение по умолчанию ради одинаковой формы.
+      tagsSeparator: key === 'autoTest' ? readTagsSeparator(id, e.tagsSeparator, errors) : DEFAULT_TAGS_SEPARATOR,
       // Настройки TMS (repos.autoTest.tms) — тоже только у autoTest; у
       // остальных юнитов поле есть ради одинаковой формы, но пустое.
       tms: key === 'autoTest' ? readTmsEntry(id, e.tms, errors) : { linkTMS: '', mcpTMS: '' },
@@ -474,8 +497,8 @@ export function codebaseUnits(cfg, taskType) {
 //   { found:true, workspaceRoot, config, fastMode,
 //     units, links, missingLinks, urlLinks, configErrors }
 //
-// units[] = { id, key, part, link, mainBranch, description, pipelineUrl, tms }
-// links[<id юнита>] = { value, isGitUrl, path, inside, mainBranch, pipelineUrl, tms }
+// units[] = { id, key, part, link, mainBranch, description, pipelineUrl, tagsSeparator, tms }
+// links[<id юнита>] = { value, isGitUrl, path, inside, mainBranch, pipelineUrl, tagsSeparator, tms }
 // tms = { linkTMS, mcpTMS } из repos.autoTest.tms — те же имена, что в
 // settings.json (пустые строки = TMS не настроена); у прочих юнитов пусто.
 // inside — пригодна ли ссылка (см. isUsableLink); только такая даёт
@@ -563,7 +586,10 @@ export function readConfig(startDir = process.cwd()) {
       entry.mainBranch = unit.mainBranch;
       entry.linkPipelineAutoTest = unit.pipelineUrl;
       if (unit.key === 'businessAnalysis') entry.update = unit.update;
-      if (unit.key === 'autoTest') entry.tms = { ...unit.tms };
+      if (unit.key === 'autoTest') {
+        entry.tagsSeparator = unit.tagsSeparator;
+        entry.tms = { ...unit.tms };
+      }
     }
 
     const url = isGitUrl(value);
@@ -579,6 +605,7 @@ export function readConfig(startDir = process.cwd()) {
       mainBranch: unit.mainBranch,
       update: unit.update,
       pipelineUrl: unit.pipelineUrl,
+      tagsSeparator: unit.tagsSeparator,
       tms: unit.tms,
     };
   }

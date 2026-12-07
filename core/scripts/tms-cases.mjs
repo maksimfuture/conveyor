@@ -14,8 +14,12 @@
 //     `T999-10`.
 //
 // Subcommands (`--repo` везде по умолчанию — repos.autoTest из settings.json):
-//   parse      --task <папка задачи> [--repo <копия автотестов>]
-//              — кейсы с готовыми полями; поля Zephyr — из <repo>/.conveyor/tms.json
+//   parse      --task <папка задачи> [--repo <копия автотестов>] [--base <основная ветка>]
+//              — кейсы с готовыми полями; поля Zephyr — из <repo>/.conveyor/tms.json.
+//                Заглушка у теста, который уже есть (строка «без правок» в
+//                классе с @TmsLink; с --base — заглушка, вставленная веткой
+//                вместо существующего ключа), — problems: дубль в Zephyr не
+//                заводится
 //   pending    --task <папка задачи> [--repo <копия автотестов>]
 //              — заглушки задачи, не заменённые ключами, в плане И в коде;
 //                конфиг TMS не нужен (run-auto-test)
@@ -28,8 +32,9 @@
 //              — сверка таблицы «Автотесты» плана с КОДОМ рабочей копии
 //                (/conveyor:implement-auto-test): у каждой строки «Статус» [x]
 //                и ID теста найден в исходниках; с --base — ещё и что сделала
-//                ветка: тесты сверх плана (новые @TmsLink) и тесты, которые
-//                план велел создать или изменить, а ветка не тронула.
+//                ветка: тесты сверх плана (новые @TmsLink), тесты, которые
+//                план велел создать или изменить, а ветка не тронула, и
+//                существующие ключи, которые ветка сняла (`relinked`).
 //                Ничего не пишет
 //
 // Output (stdout, JSON): { ok, ... } либо { ok:false, error }. Код выхода
@@ -43,9 +48,10 @@ import { execFileSync } from 'node:child_process';
 import { readConfig, readJsonFile, checkWrite } from './lib/config.mjs';
 import { TMS_CELL, TMS_ID, REQ_REF, sectionBody, tableHead, tableRows } from './lib/md-table.mjs';
 import { readTmsConfig, TMS_CONFIG_PATH, TMS_CONFIG_EXAMPLE } from './lib/tms-config.mjs';
+// Разбор @TmsLink, заглушка (PLACEHOLDER) и обход исходников — общие с
+// validate-artifact.mjs: lib/tms-links.mjs.
+import { SOURCE_EXT, TMS_LINK, PLACEHOLDER, REUSE_ONLY, walkSources, indexTmsLinks, classPath, findClass } from './lib/tms-links.mjs';
 
-// Заглушка нового теста: ключ проекта, `T999` и сквозной номер по плану.
-const PLACEHOLDER = /^([A-Z][A-Z0-9]{1,14})-T999-(\d+)$/;
 // Ключ кейса, выданный Zephyr: без суффикса — по нему заглушку и отличаем.
 const TMS_KEY = /^([A-Z][A-Z0-9]{1,14})-T\d+$/;
 
@@ -55,14 +61,8 @@ const TMS_KEY = /^([A-Z][A-Z0-9]{1,14})-T\d+$/;
 
 const CASE_COLUMNS = ['ID', 'Вид тестирования', 'Уровень', 'Название', 'Шаги', 'Ожидаемый результат', 'REQ-ID', 'Автотест'];
 
-// Каталоги рабочей копии автотестов, где исходников тестов не бывает:
-// сборка, зависимости, служебные данные IDE и git.
-const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'build', 'out', 'dist', '.gradle', '.idea', '.mvn', 'allure-results']);
-const SOURCE_EXT = new Set(['.java', '.kt', '.groovy', '.scala']);
-// @TmsLink("PROJ-T1") и @TmsLink(value = "PROJ-T1"), в том числе внутри
-// @TmsLinks({...}). Меняется только литерал ID в аннотации — не константы,
+// Меняется только литерал ID в аннотации @TmsLink (TMS_LINK) — не константы,
 // не комментарии и не строки в теле теста.
-const TMS_LINK = /(@TmsLink\s*\(\s*(?:value\s*=\s*)?")([^"\n]+)("\s*\))/g;
 // Любая заглушка в тексте исходника — не только в @TmsLink. Заменяет скрипт
 // только литерал аннотации, а ПОКАЗЫВАТЬ обязан всё: ID в константе
 // (`@TmsLink(Ids.CREATE)`) иначе остался бы незамеченным, а результаты
@@ -372,7 +372,39 @@ function cmdParse(a, pendingOnly) {
   const autoHead = tableHead(autoBody);
   const statusIdx = autoHead.indexOf('Статус');
   const autoStatus = {};
-  for (const r of tableRows(autoBody)) autoStatus[r[0]] = statusIdx >= 0 ? r[statusIdx] || '' : '';
+  const autoRows = {};
+  for (const r of tableRows(autoBody)) {
+    autoStatus[r[0]] = statusIdx >= 0 ? r[statusIdx] || '' : '';
+    autoRows[r[0]] = r;
+  }
+  const autoCell = (id, name) => (autoRows[id] && autoHead.indexOf(name) >= 0 ? autoRows[id][autoHead.indexOf(name)] || '' : '');
+
+  // Заглушка у теста, который уже есть, — дубль кейса в Zephyr: этап заведёт
+  // новый кейс, а apply перепишет на него @TmsLink старого теста, и история
+  // прогонов старого кейса оторвётся. Последний барьер перед записью в TMS
+  // (первые — validate-artifact --repo на плане и coverage на реализации).
+  //   reuse    — строка «без правок» в классе, где уже есть @TmsLink;
+  //   replaced — (с --base) ветка сняла существующий ключ и вставила эту
+  //              заглушку в том же файле.
+  const index = indexTmsLinks(repo);
+  let replaced = {};
+  if (typeof a.base === 'string') {
+    const branch = branchChanges(repo, a.base);
+    if (branch.error) warnings.push(`ветка не сверена с основной (${branch.error}) — замена существующих @TmsLink заглушками не проверена`);
+    else
+      for (const r of relinkedKeys(branch))
+        for (const id of r.replacedBy) replaced[id] = [...(replaced[id] || []), `${r.key} (${r.files.join(', ')})`];
+  } else warnings.push('не передан --base <основная ветка>: замена существующих @TmsLink заглушками не проверена');
+  const existingTestProblem = (id, mappedKey) => {
+    const tail = mappedKey ? ` Кейс ${mappedKey} уже заведён этим этапом — это дубль: закройте его в Zephyr руками.` : ' Дубль в Zephyr не создаётся.';
+    if (replaced[id])
+      return `${id}: ветка вставила эту заглушку вместо существующего ключа ${replaced[id].join('; ')} — верните ключ в @TmsLink и в план.${tail}`;
+    if (!REUSE_ONLY.test(autoCell(id, 'Реализация'))) return null;
+    const { file } = findClass(index, classPath(autoCell(id, 'Класс')));
+    const keys = file ? index.links[file] || [] : [];
+    if (!keys.length) return null;
+    return `${id}: тест «без правок» в ${file} уже связан с кейсами (${keys.join(', ')}) — укажите в плане его существующий ключ.${tail}`;
+  };
 
   const rows = tableRows(casesBody);
   const usedKeys = new Set(Object.values(map));
@@ -393,6 +425,10 @@ function cmdParse(a, pendingOnly) {
     const placeholder = PLACEHOLDER.test(id);
     const mappedKey = placeholder ? map[id] || null : null;
     const kind = placeholder ? (mappedKey ? 'mapped' : 'new') : 'existing';
+    if (placeholder) {
+      const dup = existingTestProblem(id, mappedKey);
+      if (dup) problems.push(dup);
+    }
 
     const rawKind = cleanCell(r[col['Вид тестирования']]);
     const kindValue = fKind.values[rawKind] || null;
@@ -558,15 +594,6 @@ function cmdRecord(a) {
 
 // ---- apply --------------------------------------------------------------------
 
-function walkSources(dir, out) {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.isDirectory()) {
-      if (!SKIP_DIRS.has(e.name)) walkSources(path.join(dir, e.name), out);
-    } else if (SOURCE_EXT.has(path.extname(e.name).toLowerCase())) out.push(path.join(dir, e.name));
-  }
-  return out;
-}
-
 function cmdApply(a) {
   const { taskDir, map, cfg } = readTask(a.task);
   const dry = a['dry-run'] === true;
@@ -707,6 +734,8 @@ function cmdCheckDiff(a) {
 //   removed — Set<ID>: `@TmsLink` в строках `-`. Перенос теста в другой класс
 //             и переформатирование аннотации дают и `-`, и `+` — такой тест
 //             существовал до ветки, «сверх плана» он не считается;
+//   removedIn — Map<ID, Set<файл>>: где именно снят `@TmsLink` — по нему
+//             видно, что существующему тесту сменили ключ на заглушку;
 //   changed — Set<файл>: исходники, которых ветка коснулась.
 // Нет общей точки с основной веткой — { error }.
 function branchChanges(repo, base) {
@@ -722,10 +751,16 @@ function branchChanges(repo, base) {
   if (!mergeBase) return { error: `не найдена общая точка с веткой ${base} (ни локальной, ни origin/${base})` };
   const added = new Map();
   const removed = new Set();
+  const removedIn = new Map();
   const changed = new Set();
   const add = (id, file) => {
     if (!added.has(id)) added.set(id, new Set());
     added.get(id).add(file);
+  };
+  const drop = (id, file) => {
+    removed.add(id);
+    if (!removedIn.has(id)) removedIn.set(id, new Set());
+    removedIn.get(id).add(file);
   };
   const isSource = (file) => SOURCE_EXT.has(path.extname(file).toLowerCase());
   const diff = git(repo, ['-c', 'core.quotepath=false', 'diff', mergeBase, '-U0', '--no-color', '--no-ext-diff']);
@@ -753,7 +788,7 @@ function branchChanges(repo, base) {
     }
     if (!isSource(current)) continue;
     if (line.startsWith('+')) for (const m of line.matchAll(TMS_LINK)) add(m[2].trim(), current);
-    else if (line.startsWith('-')) for (const m of line.matchAll(TMS_LINK)) removed.add(m[2].trim());
+    else if (line.startsWith('-')) for (const m of line.matchAll(TMS_LINK)) drop(m[2].trim(), current);
   }
   const status = git(repo, ['-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all']);
   for (const line of status.split('\n').filter((l) => l.startsWith('?? '))) {
@@ -763,13 +798,27 @@ function branchChanges(repo, base) {
     changed.add(file);
     for (const m of fs.readFileSync(abs, 'utf8').matchAll(TMS_LINK)) add(m[2].trim(), file);
   }
-  return { added, removed, changed };
+  return { added, removed, removedIn, changed };
 }
 
-// «Реализация» строки плана говорит, что код менять не нужно («переиспользуется
-// без правок: только прогон» — формулировка шаблона). Только у такой строки
-// нетронутый веткой тест — норма.
-const REUSE_ONLY = /без правок|только прогон/i;
+// Существующие ключи, которые ветка СНЯЛА и нигде не вернула: тесту сменили
+// @TmsLink (обычно — на заглушку из плана, где регрессу выдали новый ID) или
+// удалили тест. Перенос в другой класс сюда не попадает: ключ добавлен в
+// другом файле. `replacedBy` — заглушки, добавленные в тех же файлах.
+function relinkedKeys(branch) {
+  return [...branch.removedIn.entries()]
+    .filter(([key]) => !PLACEHOLDER.test(key) && !branch.added.has(key))
+    .map(([key, files]) => ({
+      key,
+      files: [...files],
+      replacedBy: [...branch.added.entries()]
+        .filter(([id, where]) => PLACEHOLDER.test(id) && [...where].some((f) => files.has(f)))
+        .map(([id]) => id),
+    }));
+}
+
+// REUSE_ONLY (lib/tms-links.mjs): «Реализация» строки плана говорит, что код
+// менять не нужно. Только у такой строки нетронутый веткой тест — норма.
 
 function cmdCoverage(a) {
   const { taskDir, meta, map, taskId, cfg } = readTask(a.task);
@@ -865,6 +914,12 @@ function cmdCoverage(a) {
       .map(([id, files]) => ({ id, files: [...files], placeholder: PLACEHOLDER.test(id), deviation: reasonFor(id) }));
   }
 
+  // Существующему тесту сменили или сняли @TmsLink. У существующего теста
+  // ключ не меняют: заглушка вместо него — это новый кейс в Zephyr на месте
+  // старого и оторванная история прогонов. Законный случай (тест удалён по
+  // спецификации) объясняется в deviations, как и прочие расхождения.
+  const relinked = branch ? relinkedKeys(branch).map((r) => ({ ...r, deviation: reasonFor(r.key) })) : null;
+
   const missing = tests.filter((t) => !t.files.length).map((t) => t.id);
   const unticked = tests.filter((t) => !t.ticked).map((t) => t.id);
   // План велел создать или изменить тест, а ветка не тронула ни одного файла
@@ -875,6 +930,7 @@ function cmdCoverage(a) {
     ...new Set([
       ...tests.filter((t) => flagged.has(t.id) && !t.deviation).map((t) => t.id),
       ...(extra || []).filter((e) => !e.deviation).map((e) => e.id),
+      ...(relinked || []).filter((r) => !r.deviation).map((r) => r.key),
     ]),
   ];
   // Причины, за которыми расхождения уже нет (тест дописали, строку отметили):
@@ -882,7 +938,11 @@ function cmdCoverage(a) {
   // Без --base неизвестно, какие тесты сверх плана, — тогда не судим.
   let staleDeviations = null;
   if (branch) {
-    const live = new Set([...[...flagged].flatMap((id) => aliases(id)), ...extra.flatMap((e) => aliases(e.id))]);
+    const live = new Set([
+      ...[...flagged].flatMap((id) => aliases(id)),
+      ...extra.flatMap((e) => aliases(e.id)),
+      ...relinked.flatMap((r) => aliases(r.key)),
+    ]);
     staleDeviations = Object.keys(deviations).filter((k) => !live.has(k));
   }
 
@@ -901,6 +961,9 @@ function cmdCoverage(a) {
     untouched,
     // @TmsLink, добавленные веткой, которых нет в плане; null — не проверялось.
     extra,
+    // Существующие ключи, снятые веткой и нигде не возвращённые (сменили на
+    // заглушку — `replacedBy` — или удалили тест); null — не проверялось.
+    relinked,
     // Расхождения без причины в deviations — то, что блокирует этап.
     unexplained,
     // Ключи deviations, за которыми расхождения больше нет; null — не проверялось.

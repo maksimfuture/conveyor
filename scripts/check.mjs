@@ -494,7 +494,7 @@ for (const s of skills) {
   else if (!exists(`core/stages/${s}.md`)) bad(`skill ${s}: нет core/stages/${s}.md`);
   else ok(`skill ${s} → core/stages/${s}.md`);
 }
-for (const a of ['business-analyst', 'system-analyst', 'frontend-developer', 'backend-developer', 'qa-autotest-engineer', 'reviewer']) {
+for (const a of ['business-analyst', 'system-analyst', 'frontend-developer', 'backend-developer', 'qa-autotest-engineer', 'reviewer', 'test-design-reviewer']) {
   if (!exists(`adapters/claude-code/agents/${a}.md`)) bad(`agent ${a}: нет файла`);
   else if (!exists(`core/prompts/${a}.md`)) bad(`agent ${a}: нет core/prompts/${a}.md`);
   else ok(`agent ${a} → core/prompts/${a}.md`);
@@ -538,7 +538,7 @@ for (const s of skills) {
     else bad(`gigacode команда ${s}: не обёртка над скиллом conveyor-${s}`);
   }
 }
-for (const a of ['business-analyst', 'system-analyst', 'frontend-developer', 'backend-developer', 'qa-autotest-engineer', 'reviewer']) {
+for (const a of ['business-analyst', 'system-analyst', 'frontend-developer', 'backend-developer', 'qa-autotest-engineer', 'reviewer', 'test-design-reviewer']) {
   const rel = `adapters/gigacode/agents/${a}.md`;
   if (!exists(rel)) bad(`gigacode: нет агента ${a}`);
   else {
@@ -553,11 +553,11 @@ for (const a of ['business-analyst', 'system-analyst', 'frontend-developer', 'ba
 // остался бы без инструментов вовсе. Хуков тоже нет, поэтому запрет правок
 // обязан стоять в карточке текстом, включая правку оболочкой.
 {
-  const loose = ['reviewer', 'business-analyst'].filter((a) => {
+  const loose = ['reviewer', 'business-analyst', 'test-design-reviewer'].filter((a) => {
     const txt = fs.readFileSync(path.join(root, `adapters/gigacode/agents/${a}.md`), 'utf8').replace(/\s+/g, ' ');
     return !/НЕ правишь/.test(txt) || !/оболочкой/.test(txt);
   });
-  if (!loose.length) ok('gigacode: reviewer и business-analyst — запрет правок (и оболочкой) записан в карточке');
+  if (!loose.length) ok('gigacode: reviewer, business-analyst и test-design-reviewer — запрет правок (и оболочкой) записан в карточке');
   else bad('gigacode: в карточке нет запрета правок: ' + loose.join(', '));
 }
 
@@ -1345,12 +1345,13 @@ console.log('Промпт system-analyst — две фазы этапа create-s
 // только текстом. Первое: план строится по СПЕЦИФИКАЦИИ — вернувшийся
 // `git-ops diff` молча подменяет предмет проверки, и тесты начинают закреплять
 // то, что получилось в коде, вместо того чтобы ловить расхождение с
-// требованиями. Второе: покрытие критериев приёмки — единственная
-// содержательная проверка артефакта, потому что (третье) цикла ревью здесь
-// нет, он остаётся на /conveyor:implement-auto-test, где появляется код
-// тестов. Скилл и команду модель читает ДО стейджа, поэтому смотрим все
-// три файла этапа.
-console.log('Этап create-autotest-plan — план по спецификации, без диффа и без ревью:');
+// требованиями. Второе: покрытие критериев приёмки — обязательная проверка
+// артефакта валидатором. Третье: смысл кейсов (дубли, пересказы требований,
+// классы эквивалентности) проверяет цикл ревью тест-дизайна — со СВОИМ
+// агентом test-design-reviewer, а не с общим reviewer: тот смотрит дифф кода,
+// а у плана диффа нет. Скилл и команду модель читает ДО стейджа, поэтому
+// смотрим все три файла этапа.
+console.log('Этап create-autotest-plan — план по спецификации, без диффа, ревью тест-дизайна:');
 {
   const rels = [
     'core/stages/create-autotest-plan.md',
@@ -1407,17 +1408,25 @@ console.log('Этап create-autotest-plan — план по специфика�
       );
 
     // Подключением считаем ССЫЛКУ НА ФАЙЛ цикла (`core/stages/_review-loop.md`)
-    // — так его зовут производящие этапы; голое имя в отрицании («_review-loop.md
-    // не подключается») — наоборот, полезная оговорка, как в стейдже intent.
-    const withLoop = files.filter(([, t]) => t.includes('core/stages/_review-loop.md')).map(([rel]) => rel);
-    const saysNo = /ревью[^.]{0,160}НЕ запускается/.test(stageFlat) && /implement-auto-test/.test(stageFlat);
-    if (!withLoop.length && saysNo) ok('create-autotest-plan: цикл ревью не подключён, он остаётся на implement-auto-test');
+    // — так его зовут производящие этапы. Ревьюер — test-design-reviewer во
+    // всех трёх файлах; общий reviewer здесь не участвует (стейдж говорит это
+    // прямо — иначе модель по привычке позовёт его с доменом autotests).
+    const noLoop = files.filter(([, t]) => !t.includes('_review-loop.md')).map(([rel]) => rel);
+    const noTdr = files.filter(([, t]) => !t.includes('test-design-reviewer')).map(([rel]) => rel);
+    const notGeneral = /общий `reviewer`[^.]{0,60}не (участвует|запускается)/.test(stageFlat);
+    const revalidates = /После правок КАЖДОГО раунда[^.]{0,40}снова шаг 7/.test(stageFlat);
+    const reviewInMeta = stageFlat.includes("stages['autotest-plan'].review");
+    if (!noLoop.length && !noTdr.length && notGeneral && revalidates && reviewInMeta)
+      ok('create-autotest-plan: цикл ревью тест-дизайна (test-design-reviewer), повторная валидация после раунда, итог в meta.json');
     else
       bad(
         'create-autotest-plan: цикл ревью — ' +
           [
-            withLoop.length ? `подключён в ${withLoop.join(', ')}` : null,
-            saysNo ? null : 'в стейдже не сказано, что ревью НЕ запускается и остаётся на implement-auto-test',
+            noLoop.length ? `не подключён _review-loop.md в ${noLoop.join(', ')}` : null,
+            noTdr.length ? `не назван test-design-reviewer в ${noTdr.join(', ')}` : null,
+            notGeneral ? null : 'в стейдже не сказано, что общий reviewer здесь не участвует',
+            revalidates ? null : 'не предписана повторная валидация после правок каждого раунда',
+            reviewInMeta ? null : "итог ревью не назван в meta.json → stages['autotest-plan'].review",
           ]
             .filter(Boolean)
             .join('; '),
@@ -1777,6 +1786,112 @@ console.log('qa-autotest-engineer и implement-auto-test — артефакт au
           .filter(Boolean)
           .join('; '),
     );
+
+  // Теги джобы: список, переданный в Jenkins массивом, терялся, и сборка с
+  // несколькими тегами шла БЕЗ тегов. Строку TAGS собирает ci-tags.mjs, этап
+  // отдаёт её одной строкой и сверяет с тем, что получил Jenkins.
+  const tagsStep = jRun !== -1 ? flatten(runSteps[jRun]) : '';
+  const tagsByScript = /ci-tags\.mjs" collect/.test(tagsStep) && /ci-tags\.mjs" value/.test(tagsStep);
+  const oneString = /одной строкой/i.test(tagsStep) && /не массив/i.test(tagsStep);
+  const paramsVerified = /Сверка параметров/.test(tagsStep) && /получил Jenkins/.test(tagsStep);
+  const skill = flatten(fs.readFileSync(path.join(root, 'adapters/claude-code/skills/run-auto-test/SKILL.md'), 'utf8'));
+  const skillSays = /ci-tags\.mjs collect/.test(skill) && /ci-tags\.mjs value/.test(skill) && /ОДНОЙ СТРОКОЙ/.test(skill);
+  if (tagsByScript && oneString && paramsVerified && skillSays)
+    ok('run-auto-test: теги собирает и склеивает ci-tags.mjs, TAGS — одной строкой, параметры сборки сверяются после запуска');
+  else
+    bad(
+      'run-auto-test: теги — ' +
+        [
+          tagsByScript ? null : 'шаг запуска не зовёт ci-tags.mjs collect и value',
+          oneString ? null : 'не сказано, что TAGS уходит одной строкой, не массивом',
+          paramsVerified ? null : 'нет сверки TAGS сборки с отправленным значением',
+          skillSays ? null : 'скилл Claude Code не повторяет ci-tags collect/value и «ОДНОЙ СТРОКОЙ»',
+        ]
+          .filter(Boolean)
+          .join('; '),
+    );
+}
+
+// ci-tags.mjs — теги изменённых веткой тестов и строка для TAGS. Гоняем на
+// настоящем git: теги читаются из версии ветки, а не из рабочего дерева.
+console.log('ci-tags.mjs — теги ветки и строка для TAGS:');
+{
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'conveyor-tags-'));
+  try {
+    const repo = path.join(ws, 'repos', 'autotests');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    const g = (...args) =>
+      execFileSync('git', ['-c', 'user.email=check@conveyor', '-c', 'user.name=check', '-c', 'core.autocrlf=false', ...args], {
+        cwd: repo,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    g('init', '-q');
+    g('checkout', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(repo, 'src', 'Old.java'), 'class Old {\n  @Tag("old") void x() {}\n}\n');
+    g('add', '-A');
+    g('commit', '-q', '-m', 'init');
+    g('checkout', '-q', '-b', 'PROJ-1-autotest');
+    fs.writeFileSync(
+      path.join(repo, 'src', 'A.java'),
+      'class A {\n  @Tag("api")\n  @Tags({@Tag("api_regress"), @Tag(value = "api_nsi")})\n  // @Tag("commented")\n  void a() {}\n}\n',
+    );
+    fs.writeFileSync(path.join(repo, 'src', 'B.kt'), '@Tags(Tag("api"), Tag("kt"))\nclass B {\n  @Tag(Tags.UI) fun b() {}\n}\n');
+    g('add', '-A');
+    g('commit', '-q', '-m', 'tests');
+    // Рабочее дерево после коммита: тег, которого нет в ветке, в сборку не уйдёт.
+    fs.writeFileSync(path.join(repo, 'src', 'A.java'), 'class A {\n  @Tag("uncommitted") void a() {}\n}\n');
+
+    const tags = (args, cwd) => {
+      const r = runScriptFull('core/scripts/ci-tags.mjs', args, '', cwd || ws);
+      try {
+        return { ...JSON.parse(r.stdout), status: r.status };
+      } catch {
+        return { ok: undefined, status: r.status, raw: r.stdout + r.stderr };
+      }
+    };
+    const collect = tags(['collect', '--path', repo, '--base', 'main', '--head', 'PROJ-1-autotest']);
+    if (
+      collect.ok === true &&
+      (collect.tags || []).join(',') === 'api,api_nsi,api_regress,kt' &&
+      collect.value === 'api,api_nsi,api_regress,kt' &&
+      (collect.warnings || []).length === 1 &&
+      /Tags\.UI/.test(collect.warnings[0]) &&
+      !(collect.files || []).includes('src/Old.java')
+    )
+      ok('ci-tags collect: теги из @Tag/@Tags (и Kotlin) изменённых веткой файлов, версия ветки; не-литерал — warning');
+    else bad('ci-tags collect: ' + JSON.stringify(collect));
+
+    const value = tags(['value', '--tags', ' api_regress , api,,api ']);
+    const piped = tags(['value', '--tags', 'api api_regress', '--separator', '|']);
+    const empty = tags(['value', '--tags', ' , ']);
+    if (value.value === 'api,api_regress' && piped.value === 'api|api_regress' && empty.ok === false && empty.status === 1)
+      ok('ci-tags value: список в любом виде → одна строка без пробелов и повторов; пустой список — ошибка');
+    else bad('ci-tags value: ' + JSON.stringify({ value, piped, empty }));
+
+    // Разделитель джобы — из settings.json (repos.autoTest.tagsSeparator).
+    fs.writeFileSync(
+      path.join(ws, 'settings.json'),
+      JSON.stringify({ taskPrefix: 'PROJ', repos: { autoTest: { link: 'repos/autotests', mainBranch: 'main', tagsSeparator: ' ' } } }),
+    );
+    const fromSettings = tags(['value', '--tags', 'b,a']);
+    const resolved = JSON.parse(runScript('core/scripts/resolve-config.mjs', [ws]));
+    fs.writeFileSync(
+      path.join(ws, 'settings.json'),
+      JSON.stringify({ taskPrefix: 'PROJ', repos: { autoTest: { link: 'repos/autotests', mainBranch: 'main', tagsSeparator: ['|'] } } }),
+    );
+    const badSep = JSON.parse(runScript('core/scripts/resolve-config.mjs', [ws]));
+    if (
+      fromSettings.value === 'a b' &&
+      resolved.links.autoTest.tagsSeparator === ' ' &&
+      badSep.links.autoTest.tagsSeparator === ',' &&
+      (badSep.configErrors || []).some((e) => /tagsSeparator/.test(e))
+    )
+      ok('tagsSeparator: берётся из settings.json (пробел — законное значение), не строка — ошибка формы и `,`');
+    else bad('tagsSeparator: ' + JSON.stringify({ fromSettings, resolved: resolved.links.autoTest, badSep: badSep.configErrors }));
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
 }
 
 // update-tms стоит МЕЖДУ реализацией автотестов и прогоном, и отчёта к нему
@@ -2293,12 +2408,17 @@ console.log('_review-loop.md — производящие этапы и мест
   const rl = fs.readFileSync(path.join(root, 'core/stages/_review-loop.md'), 'utf8');
   const flat = rl.replace(/\s+/g, ' ');
   // Производящие этапы — ровно те, что ссылаются на цикл (проверено в 2b).
-  const producing = ['create-specification', 'implement-plan', 'implement-auto-test'];
+  const producing = ['create-specification', 'implement-plan', 'create-autotest-plan', 'implement-auto-test'];
   const head = rl.split(/^## /m)[0].replace(/\s+/g, ' ');
   const notNamed = producing.filter((s) => !head.includes(s));
   const staleStage = /create-feature/.test(flat);
+  // У create-autotest-plan ревьюер свой — test-design-reviewer; без этой
+  // оговорки в шапке цикла модель позовёт общий reviewer с доменом autotests,
+  // а тот ждёт дифф кода, которого у плана нет.
+  const tdrNamed = /create-autotest-plan[^.]{0,200}test-design-reviewer/.test(head);
+  if (!tdrNamed) notNamed.push('ревьюер create-autotest-plan — test-design-reviewer');
   if (!notNamed.length && !staleStage)
-    ok('_review-loop.md: перечень производящих этапов — фаза A спецификации, реализация, автотесты');
+    ok('_review-loop.md: перечень производящих этапов — фаза A спецификации, реализация, план автотестов (test-design-reviewer), автотесты');
   else
     bad(
       '_review-loop.md: перечень производящих этапов — ' +
@@ -2363,6 +2483,77 @@ console.log('reviewer — домены и артефакты по фактиче
           domainsNamed.length ? `в промпте нет доменов: ${domainsNamed.join(', ')}` : null,
           specStage ? null : 'этап домена systems-analysis назван не create-specification (промпт и/или карточка)',
           testsSot ? null : 'source-of-truth для автотестов — не autotest-plan.md',
+        ]
+          .filter(Boolean)
+          .join('; '),
+    );
+}
+
+// 2q-bis) test-design-reviewer — отдельный ревьюер ОДНОГО этапа,
+// /conveyor:create-autotest-plan. Его имя в другом стейдже или скилле — это
+// ревьюер тест-дизайна там, где ревьюить нужно код (implement-auto-test) или
+// анализ; его проверки в общем reviewer — тот же сдвиг с другого конца.
+// Агент только читает: правки плана вносит qa-autotest-engineer, иначе
+// ревьюер «чинит» план сам, а спор и эскалация пользователю теряют смысл.
+console.log('test-design-reviewer — ревьюер тест-дизайна только для create-autotest-plan:');
+{
+  const allowed = new Set([
+    'core/prompts/test-design-reviewer.md',
+    'core/prompts/qa-autotest-engineer.md',
+    'core/stages/create-autotest-plan.md',
+    'core/stages/_review-loop.md',
+    'adapters/claude-code/agents/test-design-reviewer.md',
+    'adapters/claude-code/skills/create-autotest-plan/SKILL.md',
+    'adapters/gigacode/agents/test-design-reviewer.md',
+    'adapters/gigacode/skills/create-autotest-plan/SKILL.md',
+    'adapters/gigacode/commands/conveyor/create-autotest-plan.md',
+  ]);
+  const strays = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(rel);
+      else if (/\.(md|json|mjs)$/.test(e.name) && !allowed.has(rel)) {
+        if (fs.readFileSync(path.join(root, rel), 'utf8').includes('test-design-reviewer')) strays.push(rel);
+      }
+    }
+  };
+  walk('core');
+  walk('adapters');
+
+  const prompt = fs.readFileSync(path.join(root, 'core/prompts/test-design-reviewer.md'), 'utf8').replace(/\s+/g, ' ');
+  const checks = [
+    ['дубли', /\*\*Дубли\*\*/],
+    ['пересказ требования', /\*\*Пересказ требования/],
+    ['классы эквивалентности и границы', /классы эквивалентности[^.]{0,80}граничные значения/],
+    ['оптимизация набора', /\*\*Оптимизация набора\*\*/],
+    ['регресс по @TmsLink', /\*\*Регресс\*\*[^]{0,400}@TmsLink/],
+  ]
+    .filter(([, re]) => !re.test(prompt))
+    .map(([name]) => name);
+  const onlyStage = /ОДИН этап[^.]{0,80}create-autotest-plan/.test(prompt);
+  const noCode = /НЕ открываешь/.test(prompt) && /plan\.md/.test(prompt);
+
+  const card = fs.readFileSync(path.join(root, 'adapters/claude-code/agents/test-design-reviewer.md'), 'utf8');
+  const tools = ((card.match(/^tools:\s*(.+)$/m) || ['', ''])[1] || '').split(/\s*,\s*/);
+  const writeTools = tools.filter((x) => ['Edit', 'Write', 'Bash', 'NotebookEdit'].includes(x.trim()));
+
+  const general = ['core/prompts/reviewer.md', 'adapters/claude-code/agents/reviewer.md', 'adapters/gigacode/agents/reviewer.md']
+    .filter((rel) => /create-autotest-plan|тест-дизайн/.test(fs.readFileSync(path.join(root, rel), 'utf8')));
+
+  if (!strays.length && !checks.length && onlyStage && noCode && !writeTools.length && tools.includes('Read') && !general.length)
+    ok('test-design-reviewer: зовёт только create-autotest-plan, пять проверок в промпте, только чтение; общий reviewer план не ревьюит');
+  else
+    bad(
+      'test-design-reviewer — ' +
+        [
+          strays.length ? `назван вне своего этапа: ${strays.join(', ')}` : null,
+          checks.length ? `в промпте нет проверок: ${checks.join(', ')}` : null,
+          onlyStage ? null : 'промпт не говорит, что агент — ОДНОГО этапа create-autotest-plan',
+          noCode ? null : 'промпт не запрещает открывать кодовые базы и plan.md',
+          writeTools.length ? `в карточке Claude Code инструменты записи: ${writeTools.join(', ')}` : null,
+          tools.includes('Read') ? null : 'в карточке Claude Code нет Read',
+          general.length ? `общий reviewer взял на себя план автотестов: ${general.join(', ')}` : null,
         ]
           .filter(Boolean)
           .join('; '),
@@ -4744,7 +4935,8 @@ try {
   // свойств этого разбора обязано проверяться машинно: без них строка молча
   // выпадает из всех проверок разом (нераспознанный ID), два теста
   // схлопываются в один (повтор), а упомянутый в прозе идентификатор
-  // становится фантомным тестом. Цикла ревью на create-autotest-plan нет.
+  // становится фантомным тестом. Ревью тест-дизайна смотрит на смысл кейсов,
+  // а не на разбор таблицы, — эти свойства держит только валидатор.
   {
     const tplText = fs.readFileSync(path.join(root, 'core/templates/autotest-plan.md'), 'utf8');
     const atpPath = path.join(tmp, 'atp-ids.md');
@@ -4823,6 +5015,40 @@ try {
             .filter(Boolean)
             .join('; '),
       );
+
+    // Точный дубль кейса: те же шаги и то же ожидание у двух строк. Различия
+    // в регистре, пробелах, нумерации шагов и точке в конце кейсы не
+    // различают. Каркас шаблона (`<шаг>`) дублем не считается — про него
+    // говорит placeholders, иначе незаполненный шаблон не прошёл бы вовсе.
+    {
+      const filledTpl = tplText
+        .replace('| 1) <шаг> 2) <шаг> | <что ожидаем> | REQ-1 |', '| 1) Открыть справочник 2) Нажать «Добавить» | Открылась форма новой записи | REQ-1 |')
+        .replace('| 1) <шаг> | <что ожидаем> | REQ-2 |', '| 1) Открыть справочник | Список записей показан | REQ-2 |')
+        .replace('| 1) <шаг> | <что ожидаем> | REQ-3 |', '| 1) Выгрузить справочник | Файл выгрузки скачан | REQ-3 |');
+      const distinct = va(filledTpl);
+      const twin = va(
+        filledTpl.replace(
+          '| 1) Выгрузить справочник | Файл выгрузки скачан | REQ-3 |',
+          '| 1)  открыть   справочник 2) нажать «добавить». | открылась форма новой записи. | REQ-3 |',
+        ),
+      );
+      const distinctOk = !distinct.problems.some((p) => /совпадают по шагам/.test(p));
+      const twinCaught = caught(twin, /PROJ-T999-1 и PROJ-T999-2 совпадают по шагам/);
+      const tplOk = !va(tplText).problems.some((p) => /совпадают по шагам/.test(p));
+      if (distinctOk && twinCaught && tplOk)
+        ok('validate-artifact: кейсы с теми же шагами и ожиданием — problem «объедините»; разные кейсы и каркас шаблона проходят');
+      else
+        bad(
+          'validate-artifact: точные дубли кейсов — ' +
+            [
+              distinctOk ? null : 'разные кейсы приняты за дубль: ' + JSON.stringify(distinct.problems),
+              twinCaught ? null : 'дубль (регистр, пробелы, нумерация, точка) прошёл: ' + JSON.stringify(twin.problems),
+              tplOk ? null : 'каркас шаблона принят за дубль',
+            ]
+              .filter(Boolean)
+              .join('; '),
+        );
+    }
 
     // Колонка на месте, а ячейка пуста — тот же непроходимый кейс и тот же
     // несобираемый объём работ, только заметить труднее. Плюс сама колонка
@@ -6526,6 +6752,147 @@ console.log('update-tms: разбор плана, учёт ключей, зам�
               readOnly ? null : 'сверка что-то записала',
               errorsNamed ? null : 'ошибки входа: ' + JSON.stringify({ eDev, eStatus, ePlan, eRepo }),
               cleaned ? null : 'блок не убрал за собой коммит/ветку/файлы: ' + JSON.stringify(g('status', '--porcelain')),
+            ]
+              .filter(Boolean)
+              .join('; '),
+        );
+    }
+
+    // Регресс по существующему тесту — ключ из ЕГО @TmsLink. Заглушка у
+    // такого теста расползается по конвейеру: implement-auto-test вписывает
+    // её в @TmsLink старого теста, update-tms заводит дубль кейса в Zephyr.
+    // Три барьера: план (validate-artifact --repo), код (coverage relinked),
+    // выгрузка (parse). Своя задача; коммит и ветку блок за собой убирает.
+    {
+      const regTask = path.join(tmsWs, ...TASKS_DIR.split('/'), 'FE', 'PROJ-10');
+      fs.mkdirSync(regTask, { recursive: true });
+      const regMetaPath = path.join(regTask, 'meta.json');
+      const regPlanPath = path.join(regTask, 'autotest-plan.md');
+      const regMeta = (stage) =>
+        fs.writeFileSync(regMetaPath, JSON.stringify({ schemaVersion: 2, taskId: 'PROJ-10', type: 'FE', stages: { 'implement-auto-test': stage || {} } }));
+      regMeta();
+      fs.writeFileSync(path.join(regTask, 'specification.md'), spec);
+      const regPlan = (caseRows, autoRows) =>
+        fs.writeFileSync(
+          regPlanPath,
+          [
+            '## Тест-кейсы',
+            '',
+            '| ID | Вид тестирования | Уровень | Название | Шаги | Ожидаемый результат | REQ-ID | Автотест |',
+            '|---|---|---|---|---|---|---|---|',
+            ...caseRows,
+            '',
+            '## Автотесты',
+            '',
+            '| ID | Вид тестирования | Уровень | Класс | Реализация | REQ-ID | Статус |',
+            '|---|---|---|---|---|---|---|',
+            ...autoRows,
+            '',
+          ].join('\n'),
+        );
+      const caseRow = (id, kind) => `| ${id} | ${kind} | API | Справочник ${id} | 1) Запросить справочник | Ответ 200 | REQ-1 | да |`;
+      const autoRow = (id, kind, cls, impl, status = '[ ]') => `| ${id} | ${kind} | API | \`${cls}\` | ${impl} | REQ-1 | ${status} |`;
+      const reuse = 'переиспользуется без правок: только прогон';
+
+      const src = (name) => path.join(repo, 'src', name);
+      const headBefore = g('rev-parse', 'HEAD').trim();
+      const statusBefore = g('status', '--porcelain');
+      fs.writeFileSync(src('Reg.java'), 'class Reg {\n  @TmsLink("PROJ-T880") void dictionarySuccess() {}\n  @TmsLink("PROJ-T881") void other() {}\n}\n');
+      g('add', '--', 'src/Reg.java');
+      g('commit', '-q', '-m', 'регресс до ветки задачи');
+      g('branch', '-f', 'reg-base');
+
+      // 1) План: валидатор с --repo.
+      regPlan(
+        ['PROJ-T999-41', 'PROJ-T880', 'PROJ-T882', 'PROJ-T999-42', 'PROJ-T999-43'].map((id) => caseRow(id, 'Регресс')),
+        [
+          autoRow('PROJ-T999-41', 'Регресс', 'src/Reg.java', reuse),
+          autoRow('PROJ-T880', 'Регресс', 'Reg.java', reuse),
+          autoRow('PROJ-T882', 'Регресс', 'src/Reg.java', reuse),
+          autoRow('PROJ-T999-42', 'Регресс', 'src/Reg.java', 'изменить: добавить проверку статуса'),
+          autoRow('PROJ-T999-43', 'НФ', 'src/New.java', 'создать: новый класс'),
+        ],
+      );
+      const va = (extra) => JSON.parse(runScript('core/scripts/validate-artifact.mjs', ['--file', regPlanPath, '--type', 'autotest-plan', ...extra]));
+      const v1 = va(['--repo', repo]);
+      const vp = v1.problems || [];
+      const vw = ((v1.tmsLinks || {}).warnings) || [];
+      const has = (list, re) => list.some((x) => re.test(x));
+      const planCaught =
+        v1.ok === false &&
+        has(vp, /^PROJ-T999-41: тест «без правок» уже есть в src\/Reg\.java[^\n]*PROJ-T880/) &&
+        has(vp, /^PROJ-T882: нет в src\/Reg\.java/) &&
+        !has(vp, /^PROJ-T880:/) &&
+        !has(vp, /^PROJ-T999-4[23]:/) &&
+        has(vw, /^PROJ-T999-42: регресс с заглушкой/) &&
+        has(vw, /^PROJ-T882: ключа нет в исходниках/) &&
+        !has(vw, /^PROJ-T999-43/);
+      const v2 = va([]);
+      const noRepoSame = !has(v2.problems || [], /без правок|нет в src/) && v2.tmsLinks === undefined;
+      const v3 = va(['--repo', path.join(outside, 'нет-такой')]);
+      const v4 = JSON.parse(runScript('core/scripts/validate-artifact.mjs', ['--file', regPlanPath, '--type', 'autotest-plan', '--repo']));
+      const repoArgErrors = has(v3.problems || [], /рабочая копия автотестов не найдена/) && v4.ok === false && has(v4.problems || [], /--repo требует значение/);
+
+      // 2) Код: ветка сменила ключ существующего теста на заглушку из плана.
+      fs.writeFileSync(src('Reg.java'), 'class Reg {\n  @TmsLink("PROJ-T999-41") void dictionarySuccess() {}\n  @TmsLink("PROJ-T881") void other() {}\n}\n');
+      regPlan([caseRow('PROJ-T999-41', 'Регресс')], [autoRow('PROJ-T999-41', 'Регресс', 'src/Reg.java', 'изменить: проверить новое поле', '[x]')]);
+      const cov = () => tms(['coverage', '--task', regTask, '--repo', repo, '--base', 'reg-base']);
+      const c1 = cov();
+      const r1 = (c1.relinked || [])[0] || {};
+      const relinkCaught =
+        c1.ok === false &&
+        (c1.relinked || []).length === 1 &&
+        r1.key === 'PROJ-T880' &&
+        (r1.files || []).join(',') === 'src/Reg.java' &&
+        (r1.replacedBy || []).join(',') === 'PROJ-T999-41' &&
+        (c1.unexplained || []).includes('PROJ-T880');
+      regMeta({ deviations: { 'PROJ-T880': 'тест удалён: проверка устарела по спецификации' } });
+      const c2 = cov();
+      // Рабочее дерево несёт незакоммиченную замену заглушек из блока apply выше
+      // (src/A.java) — её `extra` к этому блоку не относятся, смотрим свой ключ.
+      const relinkExplained =
+        typeof ((c2.relinked || [])[0] || {}).deviation === 'string' &&
+        !(c2.unexplained || []).includes('PROJ-T880') &&
+        !(c2.staleDeviations || []).includes('PROJ-T880');
+      regMeta();
+
+      // 3) Выгрузка: parse не заводит дубль.
+      const parse = (extra) => tms(['parse', '--task', regTask, '--repo', repo, ...extra]);
+      const p1 = parse(['--base', 'reg-base']);
+      const p2 = parse([]);
+      regPlan([caseRow('PROJ-T999-41', 'Регресс')], [autoRow('PROJ-T999-41', 'Регресс', 'src/Reg.java', reuse, '[x]')]);
+      const p3 = parse([]);
+      const parseCaught =
+        p1.ok === false &&
+        has(p1.problems || [], /^PROJ-T999-41: ветка вставила эту заглушку вместо существующего ключа PROJ-T880/) &&
+        p2.ok === true &&
+        has(p2.warnings || [], /--base/) &&
+        p3.ok === false &&
+        has(p3.problems || [], /^PROJ-T999-41: тест «без правок» в src\/Reg\.java уже связан с кейсами/);
+
+      // Убираем за собой: коммит, ветку и файлы блока.
+      g('reset', '-q', '--mixed', headBefore);
+      fs.rmSync(src('Reg.java'), { force: true });
+      g('branch', '-q', '-D', 'reg-base');
+      fs.rmSync(regTask, { recursive: true, force: true });
+      const cleaned = g('status', '--porcelain') === statusBefore && g('rev-parse', 'HEAD').trim() === headBefore;
+
+      if (planCaught && noRepoSame && repoArgErrors && relinkCaught && relinkExplained && parseCaught && cleaned)
+        ok(
+          'регресс — ключ существующего @TmsLink: валидатор --repo ловит заглушку у теста «без правок» и чужой ключ, ' +
+            'coverage — снятый веткой ключ (relinked), parse — дубль кейса до записи в Zephyr',
+        );
+      else
+        bad(
+          'регресс и @TmsLink: ' +
+            [
+              planCaught ? null : 'валидатор --repo: ' + JSON.stringify({ problems: vp, warnings: vw }),
+              noRepoSame ? null : 'без --repo поведение изменилось: ' + JSON.stringify(v2.problems),
+              repoArgErrors ? null : '--repo без значения / несуществующий: ' + JSON.stringify({ v3: v3.problems, v4: v4.problems }),
+              relinkCaught ? null : 'coverage relinked: ' + JSON.stringify(c1),
+              relinkExplained ? null : 'relinked с причиной: ' + JSON.stringify(c2),
+              parseCaught ? null : 'parse: ' + JSON.stringify({ p1: p1.problems || p1.error, p2: p2.warnings || p2.error, p3: p3.problems || p3.error }),
+              cleaned ? null : 'блок не убрал за собой: ' + JSON.stringify(g('status', '--porcelain')),
             ]
               .filter(Boolean)
               .join('; '),

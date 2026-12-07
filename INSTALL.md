@@ -182,7 +182,10 @@ node <plugin>/core/scripts/repos-status.mjs
 
 1. **Ссылка на джобу** в `settings.json`:
    `repos.autoTest.linkPipelineAutoTest` — например
-   `https://jenkins.example.com/job/MAM/job/autotest-web/`.
+   `https://jenkins.example.com/job/MAM/job/autotest-web/`. Если джоба
+   склеивает несколько тегов не запятой, задайте там же
+   `repos.autoTest.tagsSeparator` (`" "`, `"|"`; по умолчанию `","`):
+   этап передаёт все теги ОДНОЙ строкой параметра `TAGS`.
 2. **MCP-сервер Jenkins**, подключённый в вашем клиенте (Claude Code —
    в конфигурации MCP; GigaCode — если поддержка MCP есть в вашей сборке).
    Плагин его не устанавливает и не настраивает. Какой именно сервер — не

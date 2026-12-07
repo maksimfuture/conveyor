@@ -11,19 +11,25 @@
 //   node validate-artifact.mjs --file <plan.md> --type plan --workspace <корень> [--taskType FE|BE]
 //     — сверяет репозитории плана с settings.json, а с --taskType ещё и с
 //       кодовой базой задачи этого типа
+//   node validate-artifact.mjs --file <autotest-plan.md> --type autotest-plan --repo <копия автотестов>
+//     — сверяет ID автотестов с @TmsLink репозитория: тест «без правок»
+//       (регресс) называется ключом существующего теста, а не заглушкой
 //
 // Output (stdout, JSON):
 //   { ok, missingSections: [...], problems: [...], placeholders: [...] }
 //   + planMismatch: { missing: [...], extra: [...] } — только при --plan
 //   + planRepos: { repos, unknown, foreign, mismatch } — только для типа plan
+//   + tmsLinks: { repo, warnings: [...] } — только при --repo
 // ok=false, если отсутствуют обязательные разделы или не выполнены
 // структурные требования (REQ-ID, ID тестов). Остатки плейсхолдеров шаблона
 // (<...>) — предупреждение в placeholders, ok не роняют.
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { parsePlanRepos } from './lib/plan-repos.mjs';
 import { readConfig, unitIds, codebaseUnits } from './lib/config.mjs';
 import { TMS_ID, TMS_CELL, REQ_REF, sectionBody, tableHead, tableRows } from './lib/md-table.mjs';
+import { PLACEHOLDER, REUSE_ONLY, indexTmsLinks, classPath, findClass, mentions } from './lib/tms-links.mjs';
 
 // Значение флага — только токен, который сам не является флагом. Иначе
 // `--workspace --plan x` отдаёт workspace = "--plan": readConfig пойдёт от
@@ -148,6 +154,41 @@ function filled(body, names) {
   return tableRows(body).every((r) => idx.every((i) => (r[i] || '') !== ''));
 }
 
+// Пары кейсов, у которых совпадают «Шаги» и «Ожидаемый результат» после
+// нормализации: регистр, повторные пробелы, нумерация шагов `1)` и точки в
+// конце не различают кейсы. Такая пара — один и тот же кейс, записанный
+// дважды: в Zephyr он ляжет двумя кейсами, а прогон будет гонять одну
+// проверку два раза. Смысловые дубли (другие слова, тот же класс
+// эквивалентности) ловит ревью тест-дизайна, здесь — только точные.
+function normCell(s) {
+  return (s || '')
+    .toLowerCase()
+    .replace(/(^|\s)\d+[).]\s*/g, ' ')
+    .replace(/[.;,\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+const TEMPLATE_TOKEN = /<[a-zа-яё][^<>]{0,60}>/;
+function duplicateCases(body) {
+  const head = tableHead(body);
+  const si = head.indexOf('Шаги');
+  const ei = head.indexOf('Ожидаемый результат');
+  if (si < 0 || ei < 0) return [];
+  const seen = new Map();
+  const out = [];
+  for (const r of tableRows(body)) {
+    const steps = normCell(r[si]);
+    const expected = normCell(r[ei]);
+    // Незаполненный каркас шаблона (`<шаг>`) — не дубль: про него говорит
+    // список placeholders.
+    if (!steps || !expected || TEMPLATE_TOKEN.test(steps) || TEMPLATE_TOKEN.test(expected)) continue;
+    const key = JSON.stringify([steps, expected]);
+    if (seen.has(key)) out.push([seen.get(key), r[0] || '?']);
+    else seen.set(key, r[0] || '?');
+  }
+  return out;
+}
+
 // ID кейсов, названных в «Что не автоматизируем». Считаем ТОЛЬКО то, что
 // стоит после «Кейсы:» — как предписывает шаблон: ID, случайно попавший в
 // текст причины, покрытием не является.
@@ -223,7 +264,8 @@ const STRUCTURAL = {
     { test: (t) => /REQ-\d+/.test(t), problem: 'кейсы не трассированы на REQ-ID' },
     // Колонки таблицы кейсов держат кейс целиком: отдельных описаний под
     // таблицей больше нет. Потерялись «Шаги» или «Ожидаемый результат» — кейс
-    // стал непроходимым, и сказать об этом некому: цикла ревью здесь нет.
+    // стал непроходимым, а ревью тест-дизайна смотрит на смысл кейсов, не на
+    // форму таблицы: поймать это может только валидатор.
     {
       test: (t) => {
         const head = tableHead(sectionBody(t, '## Тест-кейсы'));
@@ -265,6 +307,15 @@ const STRUCTURAL = {
         `в «Шагах» или «Ожидаемом результате» кейсов ${rowsWithRefs(sectionBody(t, '## Тест-кейсы'), ['Шаги', 'Ожидаемый результат']).join(', ')} ` +
         'стоят ссылки (REQ-N, ID кейсов) вместо текста: шаг пишется словами — что сделать и что увидеть; ' +
         'требование — в колонке «REQ-ID», чужой кейс его проверкой не заменить (в Zephyr шаг читают без плана)',
+    },
+    // Точный дубль: те же шаги и то же ожидание у двух кейсов.
+    {
+      test: (t) => !duplicateCases(sectionBody(t, '## Тест-кейсы')).length,
+      problem: (t) =>
+        duplicateCases(sectionBody(t, '## Тест-кейсы'))
+          .map(([a, b]) => `кейсы ${a} и ${b} совпадают по шагам и ожидаемому результату — объедините`)
+          .join('; ') +
+        ' (один кейс, записанный дважды, ляжет в Zephyr двумя кейсами и будет прогоняться дважды)',
     },
     // Автотесты — то, что реально будет написано кодом, и именно их состав
     // сверяется с отчётом о прогоне.
@@ -453,6 +504,7 @@ for (const [flag, hint] of [
   ['workspace', 'путь к корню рабочего репозитория'],
   ['plan', 'путь к autotest-plan.md'],
   ['taskType', 'FE или BE'],
+  ['repo', 'путь к рабочей копии автотестов'],
 ]) {
   if (args[flag] === true) done({ ok: false, problems: [`--${flag} требует значение (${hint})`] });
 }
@@ -560,6 +612,64 @@ if (args.type === 'report-auto-test' && args.plan) {
   }
 }
 
+// План автотестов против КОДА репозитория автотестов (--repo): ID регресса —
+// ключ существующего теста. Заглушка у теста, который уже есть, расползается
+// по конвейеру: /conveyor:implement-auto-test вписывает её в @TmsLink старого
+// теста, а /conveyor:update-tms заводит в Zephyr дубль кейса и отрывает от
+// старого кейса историю прогонов. Ловим это на плане — там дешевле всего.
+//   problems — тест «без правок» (REUSE_ONLY) с заглушкой либо с ключом,
+//              которого нет в его классе: такой тест обязан уже существовать;
+//   warnings — регресс с заглушкой в классе, где уже есть @TmsLink (новый
+//              тест для старого поведения бывает, но чаще это потерянный
+//              ключ), и настоящий ключ, которого нет в репозитории вовсе.
+let tmsLinks;
+if (args.type === 'autotest-plan' && typeof args.repo === 'string') {
+  const repo = path.resolve(args.repo);
+  if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) {
+    problems.push(`рабочая копия автотестов не найдена: ${args.repo} — ID регресса не сверены`);
+  } else {
+    const index = indexTmsLinks(repo);
+    const warnings = [];
+    const body = sectionBody(text, '## Автотесты');
+    const head = tableHead(body);
+    const cell = (r, name) => (head.indexOf(name) >= 0 ? r[head.indexOf(name)] || '' : '');
+    for (const r of tableRows(body)) {
+      // Строка со сдвигом колонок и ID не по шаблону — уже названы правилами
+      // выше; читать её колонки по номеру здесь значило бы врать дальше.
+      const id = r[0] || '';
+      if (r.length !== head.length || !TMS_CELL.test(id)) continue;
+      const placeholder = PLACEHOLDER.test(id);
+      const reuse = REUSE_ONLY.test(cell(r, 'Реализация'));
+      const rel = classPath(cell(r, 'Класс'));
+      const { file, ambiguous } = findClass(index, rel);
+      const keys = file ? index.links[file] || [] : [];
+      const seen = keys.length ? ` (там: ${keys.join(', ')})` : '';
+      if (reuse && placeholder) {
+        if (keys.length)
+          problems.push(
+            `${id}: тест «без правок» уже есть в ${file} — возьми его @TmsLink${seen}: ` +
+              'регрессу ключ не выдумывают, заглушка заведёт в Zephyr дубль кейса',
+          );
+        else if (ambiguous.length)
+          problems.push(`${id}: «Класс» ${rel} подходит к нескольким файлам (${ambiguous.join(', ')}) — укажи путь от корня репозитория`);
+        else
+          problems.push(
+            `${id}: тест «без правок» должен уже существовать, а ${
+              !rel ? 'в «Класс» нет пути к исходнику' : file ? `в ${file} нет ни одного @TmsLink` : `${rel} нет в репозитории`
+            } — у существующего теста заглушки не бывает: возьми его ключ или опиши, что тест создаётся`,
+          );
+      } else if (reuse && file && !mentions(index, file, id)) {
+        problems.push(`${id}: нет в ${file}${seen} — у теста «без правок» ID берётся из его @TmsLink`);
+      } else if (placeholder && /Регресс/i.test(cell(r, 'Вид тестирования')) && keys.length) {
+        warnings.push(`${id}: регресс с заглушкой — если тест уже есть в ${file}, возьми его @TmsLink${seen}`);
+      }
+      if (!placeholder && ![...index.texts.keys()].some((f) => mentions(index, f, id)))
+        warnings.push(`${id}: ключа нет в исходниках репозитория — ручной кейс Zephyr, который задача впервые автоматизирует?`);
+    }
+    tmsLinks = { repo, warnings };
+  }
+}
+
 // Остатки плейсхолдеров шаблона: <название>, <TASK-ID>, <N> и т.п.
 // Лимит держит вывод ограниченным, но обязан вмещать самый крупный шаблон
 // целиком: иначе хвост нетронутого каркаса молча выпадает из предупреждения.
@@ -585,4 +695,5 @@ done({
   placeholders,
   ...(planMismatch ? { planMismatch } : {}),
   ...(planRepos ? { planRepos } : {}),
+  ...(tmsLinks ? { tmsLinks } : {}),
 });

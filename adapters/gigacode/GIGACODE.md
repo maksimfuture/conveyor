@@ -28,10 +28,12 @@
    `missingLinks`, `urlLinks`, `configErrors`, `fastMode`; для
    `links.businessAnalysis` также используй нормализованный boolean `update`;
    `links.<id>` = `{ value, isGitUrl, path, inside, mainBranch, update,
-   pipelineUrl, tms }` (`update` используется только businessAnalysis;
+   pipelineUrl, tagsSeparator, tms }` (`update` используется только businessAnalysis;
    `pipelineUrl` — ссылка на джобу автотестов в CI из
    `repos.<ключ>.linkPipelineAutoTest`; заполнен только у `autoTest`, пустая
-   строка = джоба не настроена; `tms` = `{ linkTMS, mcpTMS }` из
+   строка = джоба не настроена; `tagsSeparator` — разделитель тегов в
+   параметре `TAGS` джобы из `repos.autoTest.tagsSeparator`, по умолчанию
+   `,` (строку `TAGS` собирает `ci-tags.mjs`); `tms` = `{ linkTMS, mcpTMS }` из
    `repos.autoTest.tms` — ссылка на тест-кейсы проекта в Zephyr и имя
    MCP-сервера Jira/Zephyr, те же имена, что в settings.json; заполнены
    только у `autoTest`, пустые строки = TMS не настроена).

@@ -30,8 +30,10 @@ autotest-plan.md и autotestBranch (отчёта report-auto-test.md ещё не
 2. `scope.mjs set --stage update-tms --type <FE|BE> --task <TASK-ID>`;
    `git-ops locate` + `clean-check` (грязная копия → остановка) + `git-ops branch`
    на autotestBranch. При завершении/остановке — `scope.mjs clear`.
-3. `tms-cases.mjs parse --task <папка задачи> --repo <копия автотестов>` —
-   поля Zephyr берутся из `.conveyor/tms.json` репозитория автотестов; нет
+3. `tms-cases.mjs parse --task <папка задачи> --repo <копия автотестов> --base <mainBranch>` —
+   заглушка у теста, который уже есть («без правок» в классе с `@TmsLink`
+   или вставленная веткой вместо существующего ключа), — `problems`: дубль в
+   Zephyr не заводится, чинятся план и код; поля Zephyr берутся из `.conveyor/tms.json` репозитория автотестов; нет
    файла или он с ошибками → остановка с образцом
    `<CONVEYOR_ROOT>/core/templates/tms.example.json` (сам файл не создаёшь).
    Цель кейса — тексты требований из specification.md по REQ-ID плана

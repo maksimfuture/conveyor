@@ -7,6 +7,8 @@
 //     links, missingLinks, urlLinks, configErrors }
 // `links.autoTest.tms` = { linkTMS, mcpTMS } — настройки TMS из
 // repos.autoTest.tms (пустые строки = не настроено).
+// `links.autoTest.tagsSeparator` — разделитель тегов в TAGS джобы
+// (repos.autoTest.tagsSeparator, по умолчанию `,`).
 // Exit code is always 0 — callers branch on `found` / `missingLinks`, so this
 // script never itself breaks a skill. Secrets stay in .env; the printed
 // `config` contains resolved values but is meant for in-session use, not disk.

@@ -89,7 +89,7 @@ gigacode extensions uninstall conveyor
 ```
 gigacode extensions list
 ```
-Ожидаемый вывод: `conveyor (3.1.0)` и 10 команд:
+Ожидаемый вывод: `conveyor (3.2.0)` и 10 команд:
 `/conveyor:setup`, `/conveyor:intent`, `/conveyor:create-specification`,
 `/conveyor:create-plan`, `/conveyor:implement-plan`,
 `/conveyor:create-autotest-plan`, `/conveyor:implement-auto-test`,
